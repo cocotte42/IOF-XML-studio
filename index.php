@@ -13,13 +13,13 @@ function norm_text(?string $v): string {
     if ($s === '') return '';
 
     $s = strtr($s, [
-        'Å“' => 'oe',
-        'Ã¦' => 'ae',
-        'ÃŸ' => 'ss',
-        'â€™' => "'",
-        'â€˜' => "'",
-        'â€“' => '-',
-        'â€”' => '-',
+        'œ' => 'oe',
+        'æ' => 'ae',
+        'ß' => 'ss',
+        '’' => "'",
+        '‘' => "'",
+        '–' => '-',
+        '—' => '-',
     ]);
 
     if (class_exists('Normalizer')) {
@@ -109,114 +109,140 @@ function parse_xml_source(string $path): array {
 
     $entries = [];
     foreach ($dom->ownerDocument->getElementsByTagName('*') as $el) {
-        if ($el->localName === 'Competitor' || $el->localName === 'PersonEntry') {
+        if (in_array($el->localName, ['Competitor', 'PersonEntry', 'Entry', 'Participant'], true)) {
             $entries[] = $el;
         }
     }
 
+    if (empty($entries)) {
+        $root = $dom->ownerDocument->documentElement;
+        $countByName = [];
+        foreach ($root->childNodes as $child) {
+            if ($child->nodeType === XML_ELEMENT_NODE) {
+                $countByName[$child->localName] = ($countByName[$child->localName] ?? 0) + 1;
+            }
+        }
+        foreach ($root->childNodes as $child) {
+            if ($child->nodeType === XML_ELEMENT_NODE && ($countByName[$child->localName] ?? 0) > 1) {
+                $entries[] = $child;
+            }
+        }
+        if (empty($entries)) {
+            $entries[] = $root;
+        }
+    }
+
     $fields = [];
-    $addField = function (string $name) use (&$fields): string {
+    $fieldPaths = [];
+    $addField = function (string $name, string $path = '') use (&$fields, &$fieldPaths): string {
         if (!in_array($name, $fields, true)) {
             $fields[] = $name;
+        }
+        if ($path !== '') {
+            $fieldPaths[$name] = $path;
         }
         return $name;
     };
 
+    $canonicalSuffixes = [
+        'Person/Id' => 'person_id',
+        'Person/Name/Family' => 'family',
+        'Person/Name/Given' => 'given',
+        'Person/BirthDate' => 'birth_date',
+        'Person@sex' => 'sex',
+        'Person/Nationality' => 'nationality_name',
+        'Person/Nationality@code' => 'nationality_code',
+        'Organisation/Id' => 'club_id',
+        'Organisation/Name' => 'club_name',
+        'Organisation/ShortName' => 'club_short',
+        'Organisation/Country' => 'country_name',
+        'Organisation/Country@code' => 'country_code',
+        'ControlCard' => 'chip',
+        'BibNumber' => 'bib',
+        'Class/Name' => 'class_name',
+        'Class/ShortName' => 'class_short_name',
+        'StartTime' => 'start_time',
+    ];
+
     $rows = [];
     foreach ($entries as $entry) {
         $row = [];
-        $personNode = null;
-        foreach ($entry->childNodes as $child) {
-            if ($child->nodeType === XML_ELEMENT_NODE && $child->localName === 'Person') {
-                $personNode = $child;
-                break;
-            }
-        }
-        $scope = $personNode ?? $entry;
 
-        foreach ($scope->childNodes as $child) {
-            if ($child->nodeType !== XML_ELEMENT_NODE) continue;
-            $ln = $child->localName;
-            if ($ln === 'Id') {
-                $k = $addField('person_id');
-                $row[$k] = clean_text($child->textContent);
-            } elseif ($ln === 'Name') {
-                foreach ($child->childNodes as $nChild) {
-                    if ($nChild->nodeType === XML_ELEMENT_NODE && in_array($nChild->localName, ['Family', 'Given'], true)) {
-                        $k = $addField(strtolower($nChild->localName));
-                        $row[$k] = clean_text($nChild->textContent);
+        $getRelativePath = function (DOMElement $node, DOMElement $rootEntry) use (&$getRelativePath): string {
+            $names = [];
+            $current = $node;
+            while ($current && $current !== $rootEntry) {
+                $names[] = $current->localName;
+                $parent = $current->parentNode;
+                $current = ($parent instanceof DOMElement) ? $parent : null;
+            }
+            $names = array_reverse($names);
+            return implode('/', $names);
+        };
+
+        $visit = function (DOMElement $node, DOMElement $rootEntry) use (
+            &$visit, &$row, &$canonicalSuffixes, $addField, $getRelativePath
+        ): void {
+            $children = [];
+            foreach ($node->childNodes as $child) {
+                if ($child->nodeType === XML_ELEMENT_NODE) {
+                    $children[] = $child;
+                }
+            }
+
+            $path = $getRelativePath($node, $rootEntry);
+
+            if (empty($children)) {
+                $value = clean_text($node->textContent);
+                if ($value !== '') {
+                    $key = $path;
+                    if ($path === 'Id' && in_array($rootEntry->localName, ['Competitor', 'PersonEntry', 'Entry', 'Participant'], true)) {
+                        $key = 'entry_id';
                     }
-                }
-            } elseif ($ln === 'BirthDate') {
-                $txt = clean_text($child->textContent);
-                $k1 = $addField('birth_date');
-                $row[$k1] = $txt;
-                $k2 = $addField('birth_year');
-                $row[$k2] = strlen($txt) >= 4 ? substr($txt, 0, 4) : $txt;
-            } elseif ($ln === 'Nationality') {
-                if ($child->hasAttribute('code')) {
-                    $k = $addField('nationality_code');
-                    $row[$k] = clean_text($child->getAttribute('code'));
-                }
-                $k = $addField('nationality_name');
-                $row[$k] = clean_text($child->textContent);
-            }
-        }
-
-        if ($personNode && $personNode->hasAttribute('sex')) {
-            $k = $addField('sex');
-            $row[$k] = clean_text($personNode->getAttribute('sex'));
-        }
-
-        foreach ($entry->childNodes as $child) {
-            if ($child->nodeType !== XML_ELEMENT_NODE) continue;
-            $ln = $child->localName;
-            if ($ln === 'Id') {
-                $k = $addField('entry_id');
-                $row[$k] = clean_text($child->textContent);
-            } elseif ($ln === 'Organisation') {
-                foreach ($child->childNodes as $oChild) {
-                    if ($oChild->nodeType !== XML_ELEMENT_NODE) continue;
-                    $oln = $oChild->localName;
-                    if ($oln === 'Id') {
-                        $k = $addField('club_id');
-                        $row[$k] = clean_text($oChild->textContent);
-                    } elseif ($oln === 'Name') {
-                        $k = $addField('club_name');
-                        $row[$k] = clean_text($oChild->textContent);
-                    } elseif ($oln === 'ShortName') {
-                        $k = $addField('club_short');
-                        $row[$k] = clean_text($oChild->textContent);
-                    } elseif ($oln === 'Country') {
-                        if ($oChild->hasAttribute('code')) {
-                            $k = $addField('country_code');
-                            $row[$k] = clean_text($oChild->getAttribute('code'));
+                    foreach ($canonicalSuffixes as $suffix => $canonicalKey) {
+                        if ($path === $suffix || str_ends_with('/' . $path, '/' . $suffix)) {
+                            $key = $canonicalKey;
+                            break;
                         }
-                        $k = $addField('country_name');
-                        $row[$k] = clean_text($oChild->textContent);
                     }
+                    $addField($key, $path);
+                    $row[$key] = $value;
                 }
-            } elseif ($ln === 'ControlCard') {
-                $k = $addField('chip');
-                $row[$k] = clean_text($child->textContent);
-            } elseif ($ln === 'BibNumber') {
-                $k = $addField('bib');
-                $row[$k] = clean_text($child->textContent);
-            } elseif ($ln === 'Class') {
-                foreach ($child->childNodes as $cChild) {
-                    if ($cChild->nodeType !== XML_ELEMENT_NODE) continue;
-                    if ($cChild->localName === 'Name') {
-                        $k = $addField('class_name');
-                        $row[$k] = clean_text($cChild->textContent);
-                    } elseif ($cChild->localName === 'ShortName') {
-                        $k = $addField('class_short_name');
-                        $row[$k] = clean_text($cChild->textContent);
-                    }
-                }
-            } elseif ($ln === 'StartTime') {
-                $k = $addField('start_time');
-                $row[$k] = clean_text($child->textContent);
             }
+
+            foreach ($node->attributes as $attribute) {
+                if ($attribute->localName === 'xmlns' || str_starts_with($attribute->nodeName, 'xmlns:')) continue;
+                $value = clean_text($attribute->value);
+                if ($value === '') continue;
+
+                $attributePath = $path . '@' . $attribute->localName;
+                $key = $attributePath;
+                foreach ($canonicalSuffixes as $suffix => $canonicalKey) {
+                    if ($attributePath === $suffix || str_ends_with('/' . $attributePath, '/' . $suffix)) {
+                        $key = $canonicalKey;
+                        break;
+                    }
+                }
+                $addField($key, $attributePath);
+                $row[$key] = $value;
+            }
+
+            foreach ($children as $child) {
+                $visit($child, $rootEntry);
+            }
+        };
+
+        foreach ($entry->childNodes as $child) {
+            if ($child->nodeType === XML_ELEMENT_NODE) {
+                $visit($child, $entry);
+            }
+        }
+
+        if (isset($row['birth_date']) && $row['birth_date'] !== '') {
+            $birthDate = $row['birth_date'];
+            $row['birth_year'] = strlen($birthDate) >= 4 ? substr($birthDate, 0, 4) : $birthDate;
+            $birthPath = $fieldPaths['birth_date'] ?? 'BirthDate';
+            $addField('birth_year', $birthPath);
         }
 
         if (!empty(array_filter($row, fn($v) => $v !== ''))) {
@@ -224,7 +250,7 @@ function parse_xml_source(string $path): array {
         }
     }
 
-    return ['kind' => 'xml', 'fields' => $fields, 'rows' => $rows];
+    return ['kind' => 'xml', 'fields' => $fields, 'field_paths' => $fieldPaths, 'rows' => $rows];
 }
 
 function pairs_match(array $rowA, array $rowB, array $pairs): bool {
@@ -290,11 +316,11 @@ function resolve_target_value(array $rules, array $matchedBySource): string {
                 ? clean_text((string)($matchedBySource[$s2][$f2] ?? ''))
                 : '';
 
-            // Les deux champs doivent Ãªtre renseignÃ©s pour valider cette concatÃ©nation
+            // Les deux champs doivent être renseignés pour valider cette concaténation
             if ($v1 !== '' && $v2 !== '') {
                 return $v1 . $sep . $v2;
             }
-            // Sinon, on passe Ã  la rÃ¨gle de prioritÃ© suivante
+            // Sinon, on passe à la règle de priorité suivante
         } else {
             $sAlias = (string)($rule['source'] ?? '');
             $sField = (string)($rule['field'] ?? '');
@@ -317,7 +343,7 @@ function render_iof_xml(array $records): string {
     $root = $dom->createElementNS($ns, 'EntryList');
     $root->setAttribute('xmlns:xsi', 'http://www.w3.org/2001/XMLSchema-instance');
     $root->setAttribute('iofVersion', '3.0');
-    $root->setAttribute('creator', 'MeOS_IOF_WebStudio');
+    $root->setAttribute('creator', 'CoCoTTe');
     $dom->appendChild($root);
 
     $classIds = [];
@@ -326,7 +352,6 @@ function render_iof_xml(array $records): string {
     foreach ($records as $rec) {
         $family = clean_text($rec['family'] ?? '');
         $given = clean_text($rec['given'] ?? '');
-        if ($family === '' && $given === '') continue;
 
         $pe = $dom->createElementNS($ns, 'PersonEntry');
         $root->appendChild($pe);
@@ -350,10 +375,16 @@ function render_iof_xml(array $records): string {
             $person->appendChild($dom->createElementNS($ns, 'Id', $personId));
         }
 
-        $nameEl = $dom->createElementNS($ns, 'Name');
-        $nameEl->appendChild($dom->createElementNS($ns, 'Family', $family));
-        $nameEl->appendChild($dom->createElementNS($ns, 'Given', $given));
-        $person->appendChild($nameEl);
+        if ($family !== '' || $given !== '') {
+            $nameEl = $dom->createElementNS($ns, 'Name');
+            if ($family !== '') {
+                $nameEl->appendChild($dom->createElementNS($ns, 'Family', $family));
+            }
+            if ($given !== '') {
+                $nameEl->appendChild($dom->createElementNS($ns, 'Given', $given));
+            }
+            $person->appendChild($nameEl);
+        }
 
         $birthDateRaw = clean_text($rec['birth_date'] ?? '');
         $birthYear = preg_replace('/\D/', '', clean_text($rec['birth_year'] ?? ''));
@@ -377,10 +408,10 @@ function render_iof_xml(array $records): string {
         $clubId = clean_text($rec['club_id'] ?? '');
         $clubName = clean_text($rec['club_name'] ?? '');
         $clubShort = clean_text($rec['club_short'] ?? '');
-        $countryCode = clean_text($rec['country_code'] ?? '') ?: 'FRA';
-        $countryName = clean_text($rec['country_name'] ?? '') ?: 'France';
+        $countryCode = clean_text($rec['country_code'] ?? '');
+        $countryName = clean_text($rec['country_name'] ?? '');
 
-        if ($clubId !== '' || $clubName !== '' || $clubShort !== '') {
+        if ($clubId !== '' || $clubName !== '' || $clubShort !== '' || $countryCode !== '' || $countryName !== '') {
             $org = $dom->createElementNS($ns, 'Organisation');
             $org->setAttribute('type', 'Club');
             if ($clubId !== '') {
@@ -392,9 +423,13 @@ function render_iof_xml(array $records): string {
             if ($clubShort !== '') {
                 $org->appendChild($dom->createElementNS($ns, 'ShortName', $clubShort));
             }
-            $country = $dom->createElementNS($ns, 'Country', $countryName);
-            $country->setAttribute('code', $countryCode);
-            $org->appendChild($country);
+            if ($countryCode !== '' || $countryName !== '') {
+                $country = $dom->createElementNS($ns, 'Country', $countryName !== '' ? $countryName : $countryCode);
+                if ($countryCode !== '') {
+                    $country->setAttribute('code', $countryCode);
+                }
+                $org->appendChild($country);
+            }
             $pe->appendChild($org);
         }
 
@@ -431,7 +466,7 @@ function render_iof_xml(array $records): string {
             $pe->appendChild($dom->createElementNS($ns, 'StartTime', $startTime));
         }
 
-        // Champs IOF additionnels personnalisÃ©s Ã©ventuels
+        // Champs IOF additionnels personnalisés éventuels
         foreach ($rec as $k => $v) {
             if (!in_array($k, [
                 'family', 'given', 'sex', 'birth_year', 'birth_date',
@@ -470,7 +505,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action'])) {
     try {
         if ($action === 'upload') {
             if (empty($_FILES['files'])) {
-                throw new RuntimeException("Aucun fichier reÃ§u (vÃ©rifiez post_max_size).");
+                throw new RuntimeException("Aucun fichier reçu (vérifiez post_max_size).");
             }
             $names = $_FILES['files']['name'];
             $tmpNames = $_FILES['files']['tmp_name'];
@@ -494,7 +529,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action'])) {
                 } elseif ($ext === 'xml') {
                     $parsed = parse_xml_source($tmpNames[$i]);
                 } else {
-                    throw new RuntimeException("Format non supportÃ© pour {$origName} (.csv ou .xml uniquement).");
+                    throw new RuntimeException("Format non supporté pour {$origName} (.csv ou .xml uniquement).");
                 }
 
                 $colorIdx = count($_SESSION['sources']) % count($palette);
@@ -504,6 +539,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action'])) {
                     'kind' => $parsed['kind'],
                     'color' => $palette[$colorIdx],
                     'fields' => $parsed['fields'],
+                    'field_paths' => $parsed['field_paths'] ?? [],
                     'rows' => $parsed['rows'],
                 ];
             }
@@ -620,10 +656,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action'])) {
 
             $pending = $_SESSION['pending_analysis'] ?? null;
             if (!$pending) {
-                throw new RuntimeException("Aucune analyse en cours. Lancez d'abord la prÃ©paration.");
+                throw new RuntimeException("Aucune analyse en cours. Lancez d'abord la préparation.");
             }
 
-            $mappings = $pending['mappings'];
+            $mappings = $payload['mappings'] ?? $pending['mappings'];
             $finalRecords = [];
 
             foreach ($pending['entries'] as $entry) {
@@ -685,35 +721,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action'])) {
 }
 
 $defaultTargetFields = [
-    ['key' => 'person_id', 'label' => 'ID LicenciÃ© / Personne (Person/Id)'],
+    ['key' => 'person_id', 'label' => 'ID Licencié / Personne (Person/Id)'],
     ['key' => 'family', 'label' => 'Nom de famille (Person/Name/Family)'],
-    ['key' => 'given', 'label' => 'PrÃ©nom (Person/Name/Given)'],
+    ['key' => 'given', 'label' => 'Prénom (Person/Name/Given)'],
     ['key' => 'sex', 'label' => 'Sexe (Person@sex)'],
-    ['key' => 'birth_year', 'label' => 'AnnÃ©e de naissance (Person/BirthDate)'],
+    ['key' => 'birth_year', 'label' => 'Année de naissance (Person/BirthDate)'],
     ['key' => 'club_name', 'label' => 'Club Nom (Organisation/Name)'],
     ['key' => 'club_id', 'label' => 'Club ID (Organisation/Id)'],
     ['key' => 'club_short', 'label' => 'Club Nom court (Organisation/ShortName)'],
     ['key' => 'country_code', 'label' => 'Pays code ISO (Organisation/Country@code)'],
     ['key' => 'country_name', 'label' => 'Pays nom (Organisation/Country)'],
     ['key' => 'chip', 'label' => 'Puce (ControlCard)'],
-    ['key' => 'class_name', 'label' => 'CatÃ©gorie (Class/Name)'],
-    ['key' => 'start_time', 'label' => 'Heure de dÃ©part (StartTime)'],
+    ['key' => 'class_name', 'label' => 'Catégorie (Class/Name)'],
+    ['key' => 'start_time', 'label' => 'Heure de départ (StartTime)'],
 ];
 
 $iofCatalog = [
     ['key' => 'entry_id', 'label' => 'ID Inscription (PersonEntry/Id)'],
     ['key' => 'bib', 'label' => 'Dossard (BibNumber)'],
-    ['key' => 'birth_date', 'label' => 'Date de naissance complÃ¨te (Person/BirthDate)'],
-    ['key' => 'class_short_name', 'label' => 'CatÃ©gorie courte (Class/ShortName)'],
-    ['key' => 'nationality_code', 'label' => 'NationalitÃ© code (Person/Nationality@code)'],
-    ['key' => 'nationality_name', 'label' => 'NationalitÃ© nom (Person/Nationality)'],
+    ['key' => 'birth_date', 'label' => 'Date de naissance complète (Person/BirthDate)'],
+    ['key' => 'class_short_name', 'label' => 'Catégorie courte (Class/ShortName)'],
+    ['key' => 'nationality_code', 'label' => 'Nationalité code (Person/Nationality@code)'],
+    ['key' => 'nationality_name', 'label' => 'Nationalité nom (Person/Nationality)'],
 ];
 ?>
 <!DOCTYPE html>
 <html lang="fr">
 <head>
 <meta charset="UTF-8">
-<title>MeOS IOF-XML Web Studio</title>
+<title>IOF-XML Studio</title>
 <style>
   * { box-sizing: border-box; }
   body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #f3f5f8; color: #1e293b; }
@@ -760,36 +796,38 @@ $iofCatalog = [
 </head>
 <body>
 <header>
-  <h1>MeOS IOF-XML Web Studio</h1>
-  <span style="font-size:13px;opacity:0.85;">Champs IOF extensibles â€¢ ConcatÃ©nation avec sÃ©parateur â€¢ Groupes de liaisons</span>
+  <h1>IOF-XML Studio</h1>
+  <span style="font-size:13px;opacity:0.85;">v1.0.0</span>
 </header>
 
 <div class="toolbar">
   <input type="file" id="fileInput" multiple accept=".xml,.csv" style="display:none">
   <button type="button" onclick="document.getElementById('fileInput').click()">+ Importer XML / CSV</button>
-  <button type="button" class="secondary" onclick="resetAll()">RÃ©initialiser</button>
+  <button type="button" class="secondary" onclick="resetAll()">Réinitialiser</button>
 
-  <label style="font-size:13px;">
-    Fichier pivot :
-    <select id="baseSourceSelect" onchange="autoSuggest()">
-      <option value="">-- Importer des fichiers --</option>
-    </select>
-  </label>
-
-  <label style="font-size:13px;">
-    <input type="checkbox" id="includeUnmatched" checked>
-    Conserver les lignes sans correspondance dans les fichiers liÃ©s
-  </label>
-
-  <button type="button" class="success" style="margin-left:auto;" onclick="analyzeAndPrepare()">PrÃ©parer / VÃ©rifier l'export</button>
 </div>
 
 <div class="grid">
   <div class="panel">
-    <h2>1. Sources & Champs</h2>
+    <h2>1. Sources</h2>
     <div id="sourcesList"></div>
+
+    <BR>
+    <h2>Fichier pivot :</h2>
+        <select id="baseSourceSelect" onchange="autoSuggest()">
+        <option value="">-- Importer des fichiers --</option>
+        </select>
+    </label>
+    <label style="font-size:10px;">
+        <input type="checkbox" id="includeUnmatched" checked>
+        Conserver les lignes sans correspondance dans les fichiers liés
+    </label>
+
+ 
+
     <h2 style="margin-top:14px;">Champs</h2>
     <div id="fieldsPool"></div>
+
   </div>
 
   <div class="panel">
@@ -805,7 +843,7 @@ $iofCatalog = [
 
   <div class="panel">
     <h2>
-      <span>3. Champs cibles IOF MeOS & PrioritÃ©s</span>
+      <span>3. Champs cibles IOF-XML & Priorités</span>
       <span style="display:flex;gap:4px;align-items:center;">
         <select id="iofCatalogSelect"></select>
         <button type="button" class="secondary small" onclick="addCatalogField()">+ Ajouter champ IOF</button>
@@ -813,25 +851,27 @@ $iofCatalog = [
       </span>
     </h2>
     <div class="hint">
-      Glissez un champ colorÃ© pour l'ajouter en prioritÃ©, ou cliquez <code>+ Concat</code> pour combiner deux champs (sÃ©parateur <code>-</code> par dÃ©faut).
+      Glissez un champ coloré pour l'ajouter en priorité, ou cliquez <code>+ Concat</code> pour combiner deux champs (séparateur <code>-</code> par défaut).
     </div>
     <div id="targetsList"></div>
   </div>
 </div>
-
+<BR>
+<button type="button" class="success" style="display: block; margin: 0 auto;" onclick="analyzeAndPrepare()">Préparer / Vérifier l'export</button>
+<BR>
 <div class="report-section" id="reportSection" style="display:none;">
-  <h2>4. ContrÃ´le des correspondances, anomalies & Export XML</h2>
+  <h2>4. Contrôle des correspondances, anomalies & Export XML</h2>
   <div id="missingBox"></div>
   <div id="ambiguitiesBox" style="margin-top:12px;"></div>
   <div style="margin-top:12px; display:flex; gap:10px; align-items:center;">
     <label style="font-size:13px;">
       <input type="checkbox" id="dropMissingRows">
-      Exclure de l'export final les lignes du fichier pivot absentes d'un fichier liÃ©
+      Exclure de l'export final les lignes du fichier pivot absentes d'un fichier lié
     </label>
-    <button type="button" class="success" onclick="generateFinalXml()">GÃ©nÃ©rer et tÃ©lÃ©charger IOF XML</button>
+    <button type="button" class="success" onclick="generateFinalXml()">Générer et télécharger IOF XML</button>
   </div>
   <div id="xmlOutputBox" style="display:none; margin-top:12px;">
-    <a id="downloadXmlLink" download="inscriptions_meos.xml"><button type="button">TÃ©lÃ©charger inscriptions_meos.xml</button></a>
+    <a id="downloadXmlLink" download="iofxml_output.xml"><button type="button">Télécharger iofxml_output.xml</button></a>
     <textarea id="xmlPreview" readonly></textarea>
   </div>
 </div>
@@ -851,10 +891,29 @@ let state = {
   lastAnalysis: null,
 };
 
-function initIofCatalogSelect() {
+function getAvailableCatalogFields() {
+  const catalog = [...DEFAULT_TARGET_FIELDS, ...IOF_CATALOG];
+  return catalog.filter((item, index) =>
+    catalog.findIndex(candidate => candidate.key === item.key) === index
+    && !state.targetDefs.some(target => target.key === item.key)
+  );
+}
+
+function syncIofCatalogSelect() {
   const sel = document.getElementById('iofCatalogSelect');
+  const available = getAvailableCatalogFields();
   sel.innerHTML = '';
-  for (const item of IOF_CATALOG) {
+
+  if (available.length === 0) {
+    sel.disabled = true;
+    const opt = document.createElement('option');
+    opt.textContent = 'Tous les champs sont déjà ajoutés';
+    sel.appendChild(opt);
+    return;
+  }
+
+  sel.disabled = false;
+  for (const item of available) {
     const opt = document.createElement('option');
     opt.value = item.key;
     opt.textContent = item.label;
@@ -865,7 +924,7 @@ function initIofCatalogSelect() {
 function addCatalogField() {
   const sel = document.getElementById('iofCatalogSelect');
   const key = sel.value;
-  const info = IOF_CATALOG.find(i => i.key === key);
+  const info = getAvailableCatalogFields().find(i => i.key === key);
   if (!info) return;
   if (!state.targetDefs.some(t => t.key === key)) {
     state.targetDefs.push({ key: info.key, label: info.label });
@@ -875,12 +934,12 @@ function addCatalogField() {
 }
 
 function addCustomField() {
-  const rawKey = prompt("Nom technique du champ IOF Ã  ajouter (ex: bib, person_id, entry_id) :");
+  const rawKey = prompt("Nom technique du champ IOF à ajouter (ex: bib, person_id, entry_id) :");
   if (!rawKey) return;
   const key = rawKey.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
   if (!key) return;
   if (!state.targetDefs.some(t => t.key === key)) {
-    state.targetDefs.push({ key, label: `${key} (IOF personnalisÃ©)` });
+    state.targetDefs.push({ key, label: `${key} (IOF personnalisé)` });
   }
   if (!state.mappings[key]) state.mappings[key] = [];
   renderTargets();
@@ -973,8 +1032,8 @@ function autoSuggest() {
 
     const nomA = lBase['nom'] || lBase['family'] || lBase['surname'] || '';
     const nomB = lSec['family'] || lSec['nom'] || lSec['surname'] || '';
-    const preA = lBase['prÃ©nom'] || lBase['prenom'] || lBase['given'] || lBase['first name'] || '';
-    const preB = lSec['given'] || lSec['prÃ©nom'] || lSec['prenom'] || lSec['first name'] || '';
+    const preA = lBase['prénom'] || lBase['prenom'] || lBase['given'] || lBase['first name'] || '';
+    const preB = lSec['given'] || lSec['prénom'] || lSec['prenom'] || lSec['first name'] || '';
 
     const pairs = [];
     if (nomA && nomB) pairs.push({ source_a: base, field_a: nomA, source_b: sec, field_b: nomB });
@@ -987,17 +1046,17 @@ function autoSuggest() {
 
   const hints = {
     family: ['nom', 'family', 'surname'],
-    given: ['prÃ©nom', 'prenom', 'given', 'first name'],
+    given: ['prénom', 'prenom', 'given', 'first name'],
     sex: ['sexe', 'sex', 's'],
-    birth_year: ['annÃ©e', 'annee', 'yb', 'birth_year'],
+    birth_year: ['année', 'annee', 'yb', 'birth_year'],
     club_name: ['club', 'club_name', 'cl name'],
     club_id: ['club_id', 'club no.'],
     club_short: ['club_short', 'short'],
     country_code: ['country_code', 'nat'],
     country_name: ['country_name'],
     chip: ['puce', 'chip', 'controlcard'],
-    class_name: ['catÃ©gorie', 'categorie', 'parcours', 'class_name'],
-    start_time: ['heure', 'dÃ©part', 'depart', 'start', 'start_time'],
+    class_name: ['catégorie', 'categorie', 'parcours', 'class_name'],
+    start_time: ['heure', 'départ', 'depart', 'start', 'start_time'],
     person_id: ['person_id', 'licence', 'id'],
   };
 
@@ -1054,7 +1113,7 @@ function renderSourcesAndFields() {
     const div = document.createElement('div');
     div.className = 'source-item' + (a === state.selectedSource ? ' active' : '');
     styleWithSourceColor(div, a, true);
-    div.textContent = `${a} (${state.sources[a].kind.toUpperCase()} â€¢ ${state.sources[a].rows.length} l.)`;
+    div.textContent = `${a} (${state.sources[a].kind.toUpperCase()} • ${state.sources[a].rows.length} l.)`;
     div.onclick = () => { state.selectedSource = a; renderSourcesAndFields(); };
     sBox.appendChild(div);
   }
@@ -1068,7 +1127,8 @@ function renderSourcesAndFields() {
     chip.className = 'field-chip';
     chip.draggable = true;
     styleWithSourceColor(chip, src.alias, false);
-    chip.textContent = f;
+    chip.textContent = src.field_paths?.[f] || f;
+    chip.title = src.field_paths?.[f] || f;
     chip.ondragstart = () => { state.dragData = { source: src.alias, field: f }; };
     fPool.appendChild(chip);
   }
@@ -1095,7 +1155,7 @@ function buildFieldPicker(currentSource, currentField, onChange) {
   for (const f of fields) {
     const opt = document.createElement('option');
     opt.value = f;
-    opt.textContent = f;
+    opt.textContent = state.sources[currentSource]?.field_paths?.[f] || f;
     if (f === currentField) opt.selected = true;
     selFld.appendChild(opt);
   }
@@ -1136,7 +1196,7 @@ function renderLinkGroups() {
     const delGrpBtn = document.createElement('button');
     delGrpBtn.type = 'button';
     delGrpBtn.className = 'secondary small';
-    delGrpBtn.textContent = 'Ã—';
+    delGrpBtn.textContent = '×';
     delGrpBtn.onclick = () => { state.linkGroups.splice(gIdx, 1); renderLinkGroups(); };
 
     actions.appendChild(addPairBtn);
@@ -1165,7 +1225,7 @@ function renderLinkGroups() {
       const delPair = document.createElement('button');
       delPair.type = 'button';
       delPair.className = 'secondary small';
-      delPair.textContent = 'Ã—';
+      delPair.textContent = '×';
       delPair.onclick = () => { grp.pairs.splice(pIdx, 1); renderLinkGroups(); };
 
       leftPicker.ondragover = (e) => { e.preventDefault(); pBox.classList.add('over'); };
@@ -1195,6 +1255,7 @@ function renderLinkGroups() {
 }
 
 function renderTargets() {
+  syncIofCatalogSelect();
   const tList = document.getElementById('targetsList');
   tList.innerHTML = '';
 
@@ -1235,18 +1296,18 @@ function renderTargets() {
     concatBtn.onclick = () => addConcatRule(tf.key);
 
     hdrActions.appendChild(concatBtn);
-    if (!DEFAULT_TARGET_FIELDS.some(d => d.key === tf.key)) {
-      const remTargetBtn = document.createElement('button');
-      remTargetBtn.type = 'button';
-      remTargetBtn.className = 'secondary small';
-      remTargetBtn.textContent = 'Ã—';
-      remTargetBtn.onclick = () => {
-        state.targetDefs = state.targetDefs.filter(x => x.key !== tf.key);
-        delete state.mappings[tf.key];
-        renderTargets();
-      };
-      hdrActions.appendChild(remTargetBtn);
-    }
+
+    const remTargetBtn = document.createElement('button');
+    remTargetBtn.type = 'button';
+    remTargetBtn.className = 'secondary small';
+    remTargetBtn.textContent = '×';
+    remTargetBtn.title = 'Supprimer ce champ cible';
+    remTargetBtn.onclick = () => {
+      state.targetDefs = state.targetDefs.filter(x => x.key !== tf.key);
+      delete state.mappings[tf.key];
+      renderTargets();
+    };
+    hdrActions.appendChild(remTargetBtn);
 
     hdr.appendChild(titleSpan);
     hdr.appendChild(hdrActions);
@@ -1276,7 +1337,7 @@ function renderTargets() {
         sepInput.value = m.separator ?? '-';
         sepInput.style.width = '42px';
         sepInput.style.textAlign = 'center';
-        sepInput.title = 'SÃ©parateur (dÃ©faut : -)';
+        sepInput.title = 'Séparateur (défaut : -)';
         sepInput.onchange = () => { m.separator = sepInput.value; };
 
         const p2 = buildFieldPicker(m.source_2, m.field_2, (s, f) => {
@@ -1296,20 +1357,20 @@ function renderTargets() {
       if (idx > 0) {
         const up = document.createElement('button');
         up.type = 'button';
-        up.textContent = 'â†‘';
+        up.textContent = '↑';
         up.onclick = () => { [items[idx - 1], items[idx]] = [items[idx], items[idx - 1]]; renderTargets(); };
         badge.appendChild(up);
       }
       if (idx < items.length - 1) {
         const dn = document.createElement('button');
         dn.type = 'button';
-        dn.textContent = 'â†“';
+        dn.textContent = '↓';
         dn.onclick = () => { [items[idx + 1], items[idx]] = [items[idx], items[idx + 1]]; renderTargets(); };
         badge.appendChild(dn);
       }
       const del = document.createElement('button');
       del.type = 'button';
-      del.textContent = 'Ã—';
+      del.textContent = '×';
       del.onclick = () => { items.splice(idx, 1); renderTargets(); };
       badge.appendChild(del);
 
@@ -1347,16 +1408,16 @@ function renderReport(data) {
 
   const mBox = document.getElementById('missingBox');
   if (!data.missing || !data.missing.length) {
-    mBox.innerHTML = `<div style="color:#065f46;font-weight:600;">Aucun Ã©lÃ©ment introuvable dans les fichiers liÃ©s (${data.total_base} lignes analysÃ©es).</div>`;
+    mBox.innerHTML = `<div style="color:#065f46;font-weight:600;">Aucun élément introuvable dans les fichiers liés (${data.total_base} lignes analysées).</div>`;
   } else {
-    const lines = data.missing.map(m => `<li>Ligne ${m.base_line} â€” <strong>${m.label}</strong> : absent de <em>${m.missing_sources.join(', ')}</em></li>`).join('');
-    mBox.innerHTML = `<div class="missing-list"><strong>${data.missing.length} Ã©lÃ©ment(s) non retrouvÃ©(s) :</strong><ul>${lines}</ul></div>`;
+    const lines = data.missing.map(m => `<li>Ligne ${m.base_line} — <strong>${m.label}</strong> : absent de <em>${m.missing_sources.join(', ')}</em></li>`).join('');
+    mBox.innerHTML = `<div class="missing-list"><strong>${data.missing.length} élément(s) non retrouvé(s) :</strong><ul>${lines}</ul></div>`;
   }
 
   const aBox = document.getElementById('ambiguitiesBox');
   aBox.innerHTML = '';
   if (data.ambiguities && data.ambiguities.length) {
-    aBox.innerHTML = `<h3>Correspondances multiples (${data.ambiguities.length}) â€” Choisissez l'entrÃ©e Ã  garder :</h3>`;
+    aBox.innerHTML = `<h3>Correspondances multiples (${data.ambiguities.length}) — Choisissez l'entrée à garder :</h3>`;
     for (const amb of data.ambiguities) {
       const card = document.createElement('div');
       card.className = 'ambig-card';
@@ -1395,6 +1456,7 @@ async function generateFinalXml() {
     body: JSON.stringify({
       ambiguity_choices: choices,
       drop_missing_rows: document.getElementById('dropMissingRows').checked,
+      mappings: state.mappings,
     }),
   });
   const data = await res.json();
@@ -1407,7 +1469,7 @@ async function generateFinalXml() {
   const blob = new Blob([data.xml], { type: 'application/xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   document.getElementById('downloadXmlLink').href = url;
-  alert(`Export gÃ©nÃ©rÃ© avec succÃ¨s (${data.exported_count} inscriptions).`);
+  alert(`Export généré avec succès (${data.exported_count} inscriptions).`);
 }
 
 async function resetAll() {
@@ -1423,7 +1485,7 @@ async function resetAll() {
   renderAll();
 }
 
-initIofCatalogSelect();
+syncIofCatalogSelect();
 syncBaseSelect();
 renderAll();
 </script>
