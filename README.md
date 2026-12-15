@@ -1,12 +1,12 @@
-Project for manipulate IOF-XML files.
-   1) A tool to generate an file as input for regiter entries in MeOS. It take files as input, you choose the base and link fields with others files with priority.
-   Ex : Import 4 files :
-      Base.csv with Name, Firstname, Course, Sex.
-      Federal Database as XML
-      List of lending chip as CSV with name and firstname.
-   Then link base.cvs and xml with Name and Firstname, base.csv and the lending chip CSV with Name and FirstName
-   
-   You can now generate a new IOF-XML file with all the person in base.csv, completed by chip in federal base or in the lending CSV if not in the federal xml.
-   You can also generate the category from the course name concantenate with the sex.
-   
-   2) To come ...
+IOF-XML File Manipulation Tools
+
+1) A tool designed to generate input files for registering entries in MeOS (or other tools ?). It takes multiple files as input, allowing you to select a base file and map its fields to other files based on priority.
+   Example workflow:
+   1. Import 3 files:
+   	• Base.csv (containing Last Name, First Name, Course, and Gender)
+   	• Federal Database (XML)
+   	• Rental Chips List (CSV with Last Name and First Name)
+   2. Map Base.csv to the XML database and the rental chips CSV using Last Name and First Name.
+   3. Generate a new IOF-XML file containing everyone from Base.csv, automatically populated with their chip number from the federal database, or falling back to the rental CSV if not found. You can also automatically generate categories by concatenating the course name from base.cvs and the gender of federal base.
+
+Other tools to come...
